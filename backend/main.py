@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,9 +34,20 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="StadiumLens API", version="1.0.0", lifespan=lifespan)
 
+default_cors_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+if not cors_origins:
+    cors_origins = default_cors_origins
+if any("*" in origin for origin in cors_origins):
+    raise ValueError("CORS_ORIGINS must contain explicit frontend origins; wildcard origins are not supported.")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["Content-Type"],
