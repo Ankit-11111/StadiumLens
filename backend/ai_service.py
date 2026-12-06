@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ ENV_FILE = Path(__file__).resolve().with_name(".env")
 load_dotenv(dotenv_path=ENV_FILE, override=False)
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+logger = logging.getLogger(__name__)
 
 SYSTEM_INSTRUCTION = """You are StadiumLens, a friendly cricket companion for spectators watching a simulated sample match.
 
@@ -57,17 +59,28 @@ def is_gemini_configured() -> bool:
     return bool(_get_setting("GEMINI_API_KEY"))
 
 
+def _raise_logged_response_error(message: str) -> None:
+    error = AIServiceError(502, message)
+    logger.error(
+        "Gemini response error: exception_class=%s http_status=%s message=%s",
+        type(error).__name__,
+        error.status_code,
+        error.message,
+    )
+    raise error
+
+
 def _extract_answer(response: Any) -> str:
     """Extract only completed, user-facing text from Gemini's first candidate."""
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
-        raise AIServiceError(502, "Gemini returned no answer candidate. Please try again.")
+        _raise_logged_response_error("Gemini returned no answer candidate. Please try again.")
 
     candidate = candidates[0]
     finish_reason = getattr(candidate, "finish_reason", None)
     finish_reason = getattr(finish_reason, "value", finish_reason)
     if str(finish_reason or "").upper().endswith("MAX_TOKENS"):
-        raise AIServiceError(502, "Gemini's answer was cut off before it finished. Please try again.")
+        _raise_logged_response_error("Gemini's answer was cut off before it finished. Please try again.")
 
     content = getattr(candidate, "content", None)
     parts = getattr(content, "parts", None) or []
@@ -80,7 +93,7 @@ def _extract_answer(response: Any) -> str:
     ]
     answer = "\n".join(answer_parts).strip()
     if not answer:
-        raise AIServiceError(502, "Gemini returned no readable answer text. Please try again.")
+        _raise_logged_response_error("Gemini returned no readable answer text. Please try again.")
     return answer
 
 
@@ -88,12 +101,20 @@ def _api_error_to_service_error(
     error: errors.APIError,
     api_key: str | None = None,
 ) -> AIServiceError:
+    api_key = api_key or _get_setting("GEMINI_API_KEY")
     code = getattr(error, "code", None)
     provider_status = str(getattr(error, "status", "") or "").upper()
     provider_message = str(error).lower()
-    safe_message = str(getattr(error, "message", "") or "").strip()
+    safe_message = str(getattr(error, "message", None) or error).strip()
     if api_key:
         safe_message = safe_message.replace(api_key, "[redacted]")
+    logger.error(
+        "Gemini API error: exception_class=%s http_status=%s provider_status=%s message=%s",
+        type(error).__name__,
+        code if code is not None else "unknown",
+        provider_status or "unknown",
+        safe_message or "No provider message supplied.",
+    )
 
     if code == 429 or provider_status in {"RESOURCE_EXHAUSTED", "TOO_MANY_REQUESTS"} or "rate limit" in provider_message:
         return AIServiceError(429, "Gemini's request limit has been reached. Please wait a moment and try again.")
@@ -152,6 +173,16 @@ Answer that question directly in 2–4 short natural-language sentences. Do not 
     except errors.APIError as error:
         raise _api_error_to_service_error(error, api_key=api_key) from None
     except Exception as error:
+        error_message = str(error).strip() or "No exception message supplied."
+        if api_key:
+            error_message = error_message.replace(api_key, "[redacted]")
+        http_status = getattr(error, "code", None) or getattr(error, "status_code", None)
+        logger.error(
+            "Gemini request error: exception_class=%s http_status=%s message=%s",
+            type(error).__name__,
+            http_status if http_status is not None else "unknown",
+            error_message,
+        )
         if "timeout" in type(error).__name__.lower():
             raise AIServiceError(504, "Gemini did not respond within 30 seconds. Please retry.") from None
         raise AIServiceError(503, "Could not reach Gemini. Check the network and try again.") from None
