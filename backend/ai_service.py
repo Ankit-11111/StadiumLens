@@ -163,9 +163,6 @@ Answer that question directly in 2–4 short natural-language sentences. Do not 
                     system_instruction=SYSTEM_INSTRUCTION,
                     temperature=0.2,
                     max_output_tokens=700,
-                    thinking_config=types.ThinkingConfig(
-                        thinking_level=types.ThinkingLevel.MINIMAL,
-                    ),
                 ),
             )
         finally:
